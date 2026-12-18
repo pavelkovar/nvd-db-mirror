@@ -25,10 +25,10 @@ jobs:
       CACHE_KEY: nvd-static-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -48,7 +48,7 @@ jobs:
           echo "FEED_LIST=$list" >> "$GITHUB_ENV"
 
       - name: Restore static years from cache
-        uses: actions/cache/restore@v5
+        uses: actions/cache/restore@v6
         with:
           path: static
           key: ${{ env.CACHE_KEY }}
@@ -87,7 +87,7 @@ jobs:
 
       - name: Save static years to cache
         if: steps.static.outputs.changed == 'true'
-        uses: actions/cache/save@v5
+        uses: actions/cache/save@v6
         with:
           path: static
           key: ${{ env.CACHE_KEY }}

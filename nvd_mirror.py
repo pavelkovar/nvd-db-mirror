@@ -172,7 +172,7 @@ def build(vulns: list[dict], stamp: datetime) -> tuple[bytes, bytes]:
 # --------------------------------------------------------------------------- live feeds
 def is_lagging(sess: requests.Session, name: str, feed: Official, now: datetime) -> bool:
     """Feed is older than allowed AND the API knows about newer changes."""
-    if now - feed.fdate <= (MAX_AGE_YEAR if is_year(name) else MAX_AGE_FEED):
+    if is_year(name) and now - feed.fdate <= MAX_AGE_YEAR:
         return False
     try:
         lagging = api_has_newer(sess, feed.fdate, now)
