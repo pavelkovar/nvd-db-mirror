@@ -1,0 +1,148 @@
+name: NVD mirror
+
+on:
+  schedule:
+    - cron: "17 */2 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: nvd-mirror
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    outputs:
+      mirror_outcome: ${{ steps.mirror.outcome }}
+      has_output: ${{ steps.check.outputs.ok }}
+    env:
+      NVD_FEEDS: ${{ vars.NVD_FEEDS }}
+      PAGES_BASE_URL: ${{ vars.PAGES_BASE_URL }}
+      CACHE_KEY: nvd-static-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install requests
+
+      - name: Resolve feed list
+        run: |
+          feeds="${NVD_FEEDS:-all}"
+          if [ "$feeds" = "all" ]; then
+            list="modified recent"
+            for y in $(seq 2002 "$(date -u +%Y)"); do list="$list $y"; done
+          else
+            list="${feeds//,/ }"
+          fi
+          echo "FEEDS=$feeds" >> "$GITHUB_ENV"
+          echo "FEED_LIST=$list" >> "$GITHUB_ENV"
+
+      - name: Restore static years from cache
+        uses: actions/cache/restore@v5
+        with:
+          path: static
+          key: ${{ env.CACHE_KEY }}
+          restore-keys: nvd-static-
+
+      - name: Run mirror
+        id: mirror
+        continue-on-error: true
+        env:
+          NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
+        run: python nvd_mirror.py --out out --static-dir static --feeds "$FEEDS"
+
+      - name: Fill gaps from the currently published site
+        if: steps.mirror.outcome == 'failure'
+        run: |
+          mkdir -p out
+          base="${PAGES_BASE_URL:-https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}}"
+          for n in $FEED_LIST; do
+            for ext in json.gz meta; do
+              f="nvdcve-2.0-${n}.${ext}"
+              if [ ! -s "out/$f" ]; then
+                curl -fsSL --retry 3 -o "out/$f" "$base/$f" && echo "restored $f" || rm -f "out/$f"
+              fi
+            done
+          done
+
+      - name: Detect changes in static years
+        id: static
+        run: |
+          if [ -f static/.changed ]; then
+            rm -f static/.changed
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save static years to cache
+        if: steps.static.outputs.changed == 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: static
+          key: ${{ env.CACHE_KEY }}
+
+      - name: Check output
+        id: check
+        run: |
+          if [ -s out/nvdcve-2.0-modified.meta ] && [ -s out/nvdcve-2.0-modified.json.gz ]; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            echo "::error::No usable nvdcve-2.0-modified output, nothing will be deployed"
+          fi
+          du -sh out; ls out | wc -l
+
+      - name: Write index page
+        if: steps.check.outputs.ok == 'true'
+        run: |
+          {
+            echo "<!doctype html><meta charset=utf-8><title>NVD 2.0 feed mirror</title>"
+            echo "<h1>NVD 2.0 feed mirror</h1><p>Last run: $(date -u +%Y-%m-%dT%H:%M:%SZ)</p><ul>"
+            for f in out/*.meta; do
+              b=$(basename "$f" .meta)
+              echo "<li>$b: <a href=\"$b.meta\">meta</a> <a href=\"$b.json.gz\">json.gz</a></li>"
+            done
+            echo "</ul>"
+          } > out/index.html
+
+      - name: Upload Pages artifact
+        if: steps.check.outputs.ok == 'true'
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: out
+
+  deploy:
+    needs: build
+    if: needs.build.outputs.has_output == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5
+
+  alert:
+    needs: [build, deploy]
+    if: always() && needs.build.outputs.mirror_outcome == 'failure'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Report failed mirror run
+        run: |
+          echo "::error::nvd_mirror.py reported a skipped or failed feed - check the 'Run mirror' step log"
+          exit 1
